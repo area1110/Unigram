@@ -135,6 +135,19 @@ namespace Telegram.Services
         }
 
         /// <summary>
+        /// Has the app follow the system's theme from now on.
+        /// </summary>
+        public void SwitchToSystem()
+        {
+            // Forced night mode would win over the system's theme.
+            AppSettings.Appearance.ForceNightMode = false;
+            AppSettings.Appearance.RequestedTheme = TelegramTheme.Light;
+            AppSettings.Appearance.NightMode = NightMode.System;
+
+            Update();
+        }
+
+        /// <summary>
         /// Shows a change just made to the theme of <paramref name="requested"/>: on screen if that
         /// base already is, otherwise by switching to it.
         /// </summary>
