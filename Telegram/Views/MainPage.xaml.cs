@@ -3618,22 +3618,10 @@ namespace Telegram.Views
 
         private void Photo_Click(object sender, RoutedEventArgs e)
         {
+            var theme = ActualTheme;
             var flyout = new MenuFlyout();
 
-            // One item that goes around day, night and system, and names the one it switches to.
-            if (AppSettings.Appearance.NightMode == NightMode.System)
-            {
-                flyout.CreateFlyoutItem(MenuItemDayTheme, Strings.SwitchThemeToDay, Icons.Sun);
-            }
-            else if (ActualTheme == ElementTheme.Dark)
-            {
-                flyout.CreateFlyoutItem(MenuItemSystemTheme, Strings.AutoNightSystemDefault, Icons.PhoneDesktop);
-            }
-            else
-            {
-                flyout.CreateFlyoutItem(MenuItemNightTheme, Strings.SwitchThemeToNight, Icons.Moon);
-            }
-
+            flyout.CreateFlyoutItem(MenuItemSwitchTheme, theme == ElementTheme.Dark ? Strings.SwitchThemeToDay : Strings.SwitchThemeToNight, theme == ElementTheme.Dark ? Icons.Sun : Icons.Moon);
             flyout.CreateFlyoutSeparator();
 
             if (AppSettings.Appearance.DisableNavigationBar)
@@ -3729,30 +3717,9 @@ namespace Telegram.Views
             SetPivotSelectedIndex(INDEX_SETTINGS);
         }
 
-        private async void MenuItemDayTheme()
+        private async void MenuItemSwitchTheme()
         {
-            await PrepareThemeTransitionAsync(TelegramTheme.Light);
-            NightModeService.Current.Switch(TelegramTheme.Light, XamlRoot);
-        }
-
-        private async void MenuItemNightTheme()
-        {
-            await PrepareThemeTransitionAsync(TelegramTheme.Dark);
-            NightModeService.Current.Switch(TelegramTheme.Dark, XamlRoot);
-        }
-
-        private async void MenuItemSystemTheme()
-        {
-            await PrepareThemeTransitionAsync(AppSettings.Appearance.GetSystemTheme());
-            NightModeService.Current.SwitchToSystem();
-        }
-
-        // Covers the page with a picture of itself that shrinks away: the theme is switched right after.
-        // Going to or from the system's theme may change nothing on screen, and then nothing plays.
-        private async Task PrepareThemeTransitionAsync(TelegramTheme requested)
-        {
-            var changes = requested == TelegramTheme.Dark != (ActualTheme == ElementTheme.Dark);
-            if (changes && PowerSavingPolicy.AreSmoothTransitionsEnabled)
+            if (PowerSavingPolicy.AreSmoothTransitionsEnabled)
             {
                 Transition.Visibility = Visibility.Collapsed;
 
@@ -3816,6 +3783,8 @@ namespace Telegram.Views
                 ellipse.StartAnimation("Path", anim);
                 batch.End();
             }
+
+            NightModeService.Current.Switch(ActualTheme != ElementTheme.Dark ? TelegramTheme.Dark : TelegramTheme.Light, XamlRoot);
         }
 
         private void MenuItemContacts()

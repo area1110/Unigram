@@ -383,7 +383,11 @@ namespace Telegram.Controls
         {
             if (AppSettings.Appearance.NightMode != NightMode.System)
             {
-                NightModeService.Current.SwitchToSystem();
+                AppSettings.Appearance.ForceNightMode = false;
+                AppSettings.Appearance.RequestedTheme = TelegramTheme.Light;
+                AppSettings.Appearance.NightMode = NightMode.System;
+
+                NightModeService.Current.Update();
             }
 
             UpdateThemeOptions();
