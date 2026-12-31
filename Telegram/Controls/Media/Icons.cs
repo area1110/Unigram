@@ -25,6 +25,7 @@ namespace Telegram.Controls.Media
 
         public const string Sun = "\uE9EE";
         public const string Moon = "\uE9EA";
+        public const string PhoneDesktop = "\uE975";
 
         public const string DollarArrowUp = "\uEAAE";
         public const string DollarArrowUp16 = "\uEAAD";
