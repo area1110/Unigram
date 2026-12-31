@@ -2539,6 +2539,8 @@
                                     <VisualState.Setters>
                                         <Setter Target="DetailHeaderPresenter2.CornerRadius"
                                                 Value="0" />
+                                        <Setter Target="MaterialPart.CornerRadius"
+                                                Value="0" />
                                         <Setter Target="BackgroundPart.BorderThickness"
                                                 Value="0,1,0,0" />
                                         <Setter Target="BorderPart.CornerRadius"

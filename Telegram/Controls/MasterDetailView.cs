@@ -676,12 +676,30 @@ namespace Telegram.Controls
             }
         }
 
+        private Vector2 _backgroundSize;
+
         private void BackgroundPart_SizeChanged(object sender, SizeChangedEventArgs e)
         {
-            var newSize = e.NewSize.ToVector2();
+            _backgroundSize = e.NewSize.ToVector2();
+
+            // The clip of the single column follows the size on its own.
+            if (!_isMinimal)
+            {
+                UpdateBackgroundClip();
+            }
+        }
+
+        private void UpdateBackgroundClip()
+        {
+            if (_isMinimal)
+            {
+                BackgroundPart.CreateInsetClip();
+                return;
+            }
+
             var visual = ElementComposition.GetElementVisual(BackgroundPart);
             var geometry = visual.Compositor.CreateRoundedRectangleGeometry();
-            geometry.Size = new Vector2(newSize.X + 9, newSize.Y + 9);
+            geometry.Size = new Vector2(_backgroundSize.X + 9, _backgroundSize.Y + 9);
             geometry.CornerRadius = new Vector2(9);
             visual.Clip = visual.Compositor.CreateGeometricClip(geometry);
         }
@@ -1108,6 +1126,9 @@ namespace Telegram.Controls
             {
                 _isMinimal = IsMinimal;
                 VisualStateManager.GoToState(this, IsMinimal ? "Minimal" : "Expanded", false);
+
+                // The size can stay the same across the two states, and then SizeChanged isn't raised.
+                UpdateBackgroundClip();
             }
 
             if (_prevState != CurrentState)
