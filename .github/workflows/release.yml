@@ -1,0 +1,252 @@
+# Builds the unpackaged WinUI app and attaches a portable zip and an installer to the release.
+#
+# Needs two repository secrets, from https://my.telegram.org/apps: TELEGRAM_API_ID, TELEGRAM_API_HASH.
+#
+# A release runs the workflow file of its own tag, and sees the caches of that tag and of the default
+# branch only. Run this by hand on the default branch once, and after changing TDLib, vcpkg or XAML:
+# without those caches every release builds them from source.
+name: Release build
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-build-${{ github.ref }}
+
+defaults:
+  run:
+    # What the build scripts are written for and tested on.
+    shell: powershell
+
+jobs:
+  preflight:
+    name: Check secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check that the API credentials are set
+        shell: bash
+        env:
+          API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: |
+          if ! [[ "$API_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::The TELEGRAM_API_ID secret is missing or is not a number."
+            exit 1
+          fi
+          if ! [[ "$API_HASH" =~ ^[0-9a-fA-F]{32}$ ]]; then
+            echo "::error::The TELEGRAM_API_HASH secret is missing or is not 32 hexadecimal digits."
+            exit 1
+          fi
+
+  xaml:
+    name: Microsoft.ui.xaml.dll
+    needs: preflight
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 350
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - name: Allow long paths
+        run: git config --global core.longpaths true
+
+      - uses: actions/checkout@v7
+
+      - name: Name the cache after the XAML commit
+        id: key
+        run: |
+          $match = Select-String -Path Bootstrap.ps1 -Pattern '^\$WinUICommit = "([0-9a-f]{40})"'
+          if (-not $match) {
+            throw 'No $WinUICommit in Bootstrap.ps1.'
+          }
+          "key=xaml-x64-$($match.Matches[0].Groups[1].Value)" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Look for a finished build
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: Libraries/winui/x64
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+
+      - name: Build XAML
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          # XAML's tree grows past 30 GB, more than a runner promises on any one drive.
+          $drives = Get-PSDrive -PSProvider FileSystem | Where-Object Used | Sort-Object Free -Descending
+          $drives | Format-Table Name, @{ n = 'FreeGB'; e = { [int]($_.Free / 1GB) } } | Out-Host
+          $root = Join-Path $drives[0].Root 'winui'
+          "WINUI_ROOT=$root" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          .\Bootstrap.ps1 -Arch x64 -Target windows -SkipTdlib -WinUIRoot $root
+
+      - name: Save the build
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: Libraries/winui/x64
+          key: ${{ steps.key.outputs.key }}
+
+      - name: Upload the log
+        if: failure() && env.WINUI_ROOT != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: xaml-log
+          path: ${{ env.WINUI_ROOT }}/bootstrap-*.log
+          if-no-files-found: ignore
+
+  app:
+    name: Telegram.WinUI
+    needs: xaml
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 350
+    steps:
+      - name: Allow long paths
+        run: git config --global core.longpaths true
+
+      - uses: actions/checkout@v7
+
+      - name: Restore XAML
+        uses: actions/cache/restore@v6
+        with:
+          path: Libraries/winui/x64
+          key: ${{ needs.xaml.outputs.key }}
+          fail-on-cache-miss: true
+
+      # hashFiles does not see a submodule's commit.
+      - name: Read the TDLib commit
+        id: tdlib
+        run: |
+          $commit = git rev-parse HEAD:Libraries/tdlib
+          "commit=$commit" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Restore TDLib and the vcpkg packages
+        id: native
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            Libraries/tdjson/x64-windows
+            Libraries/tdjson/td_api.tl
+            vcpkg_installed/x64-windows
+          key: native-x64-${{ steps.tdlib.outputs.commit }}-${{ hashFiles('vcpkg.json', 'Directory.Build.props', 'Libraries/vcpkg-ports/**', 'Libraries/tdjson/build.ps1', 'Libraries/tdjson/tdjson.patch') }}
+
+      # Always run: it checks out the submodules, and skips what the caches brought back.
+      - name: Bootstrap
+        run: .\Bootstrap.ps1 -Arch x64 -Target windows
+
+      # Before the app is built, so that a failure there does not cost this again.
+      - name: Save TDLib and the vcpkg packages
+        if: steps.native.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            Libraries/tdjson/x64-windows
+            Libraries/tdjson/td_api.tl
+            vcpkg_installed/x64-windows
+          key: ${{ steps.native.outputs.cache-primary-key }}
+
+      # UnpackagedUpdatesChatId is left at zero, which turns in-app updates off: the official ones
+      # would replace this build.
+      - name: Write the API credentials
+        env:
+          API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: |
+          @"
+          namespace Telegram
+          {
+              public static partial class Constants
+              {
+                  static Constants()
+                  {
+                      ApiId = $env:API_ID;
+                      ApiHash = "$env:API_HASH";
+                      AppChannel = "";
+                  }
+              }
+          }
+          "@ | Out-File Telegram\Constants.Secret.cs -Encoding utf8
+
+      - name: Build the app
+        run: |
+          try {
+            .\Build.WinUI.ps1 -Unpackaged
+          }
+          catch {
+            # Symbols are collected once the app is published, and are not part of the release.
+            if ($_.Exception.Message -notlike 'No PDB matching *') {
+              throw
+            }
+            Write-Host "::warning::$($_.Exception.Message)"
+          }
+
+      - name: Package
+        run: |
+          [xml] $manifest = Get-Content Telegram.Msix\Package.appxmanifest -Raw
+          $version = $manifest.Package.Identity.Version
+          $output = Join-Path $PWD 'Telegram\bin\winui-unpackaged\x64\Release'
+          $publish = Join-Path $output 'publish'
+          $dist = Join-Path $PWD 'dist'
+
+          foreach ($file in 'Telegram.exe', 'Updater.exe', 'tdjson.dll', 'Microsoft.ui.xaml.dll') {
+            if (-not (Test-Path (Join-Path $publish $file))) {
+              throw "$file is missing from $publish."
+            }
+          }
+
+          New-Item -ItemType Directory -Force $dist | Out-Null
+
+          # In a folder of its own, so that extracting it does not scatter the files.
+          $portable = Join-Path $env:RUNNER_TEMP 'Unigram'
+          robocopy $publish $portable /MIR /XF *.pdb /NFL /NDL /NJH /NP
+          if ($LASTEXITCODE -ge 8) {
+            throw "robocopy failed with exit code $LASTEXITCODE."
+          }
+
+          7z a -tzip -mx=9 (Join-Path $dist "Unigram-$version-x64-portable.zip") $portable
+          if ($LASTEXITCODE -ne 0) {
+            throw "7z failed with exit code $LASTEXITCODE."
+          }
+
+          # Build.WinUI.ps1 makes the installer last, so not when it stopped at the symbols.
+          $setup = Join-Path $output "Telegram-$version-x64-setup.exe"
+          if (-not (Test-Path $setup)) {
+            $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+            & $iscc /Q "/DAppVersion=$version" /DArch=x64 "/DPublishDir=$publish" "/DOutputDir=$output" Telegram.Installer\Telegram.iss
+            if ($LASTEXITCODE -ne 0) {
+              throw "ISCC failed with exit code $LASTEXITCODE."
+            }
+          }
+          Copy-Item $setup (Join-Path $dist "Unigram-$version-x64-setup.exe")
+
+      - name: Upload the packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: unigram-x64
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Attach to the release
+    if: github.event_name == 'release'
+    needs: app
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: unigram-x64
+          path: dist
+
+      - name: Attach the packages
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
